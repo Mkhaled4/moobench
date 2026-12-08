@@ -16,7 +16,7 @@ function getAgent() {
 }
 
 function cleanup {
-  [ -f "${BASE_DIR}/hotspot.log" ] && mv "${BASE_DIR}/hotspot.log" "${RESULTS_DIR}/hotspot-${i}-${j}-${k}.log"
+  [ -f "${BASE_DIR}/hotspot.log" ] && mv "${BASE_DIR}/hotspot.log" "${RESULTS_DIR}/hotspot-${i}-${RECURSION_DEPTH}-${k}.log"
   echo >> "${BASE_DIR}/inspectIT.log"
   echo >> "${BASE_DIR}/inspectIT.log"
   sync
