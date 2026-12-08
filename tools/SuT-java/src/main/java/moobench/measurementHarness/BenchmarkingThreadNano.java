@@ -32,6 +32,7 @@ public final class BenchmarkingThreadNano implements BenchmarkingThread {
 
   private final MonitoredClass mc;
   private final CountDownLatch doneSignal;
+  private final CountDownLatch warmupSignal;
   private final int totalCalls;
   private final long methodTime;
   private final int recursionDepth;
@@ -45,9 +46,10 @@ public final class BenchmarkingThreadNano implements BenchmarkingThread {
   private final List<GarbageCollectorMXBean> collector;
 
   public BenchmarkingThreadNano(final MonitoredClass mc, final int totalCalls,
-      final long methodTime, final int recursionDepth, final CountDownLatch doneSignal) {
+      final long methodTime, final int recursionDepth, final CountDownLatch doneSignal, final CountDownLatch warmupSignal) {
     this.mc = mc;
     this.doneSignal = doneSignal;
+    this.warmupSignal = warmupSignal;
     this.totalCalls = totalCalls;
     this.methodTime = methodTime;
     this.recursionDepth = recursionDepth;
@@ -76,6 +78,9 @@ public final class BenchmarkingThreadNano implements BenchmarkingThread {
     long currentGcCount;
 
     for (int i = 0; i < this.totalCalls; i++) {
+      if (i == this.totalCalls / 2) {
+          this.warmupSignal.countDown();
+          }
       start_ns = this.getCurrentTimestamp();
 
       this.mc.monitoredMethod(this.methodTime, this.recursionDepth);

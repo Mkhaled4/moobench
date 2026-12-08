@@ -67,12 +67,14 @@ public final class BenchmarkMain {
         EnergyReader pkg = null;
         long cpu_energy_start = 0L;
         long cpu_energy_end = 0L;
+        long cpu_energy_mid = 0L;
+        final CountDownLatch warmupSignal = new CountDownLatch(parameter.getTotalThreads());
         final CountDownLatch doneSignal = new CountDownLatch(parameter.getTotalThreads());
         final BenchmarkingThread[] benchmarkingThreads = new BenchmarkingThread[parameter.getTotalThreads()];
         final Thread[] threads = new Thread[parameter.getTotalThreads()];
         for (int i = 0; i < parameter.getTotalThreads(); i++) {
             benchmarkingThreads[i] = new BenchmarkingThreadNano(BenchmarkMain.monitoredClass, parameter.getTotalCalls(),
-                    parameter.getMethodTime(), parameter.getRecursionDepth(), doneSignal);
+                    parameter.getMethodTime(), parameter.getRecursionDepth(), doneSignal, warmupSignal);
             threads[i] = new Thread(benchmarkingThreads[i], String.valueOf(i + 1));
         }
         if (!parameter.isQuickstart()) {
@@ -105,7 +107,13 @@ public final class BenchmarkMain {
         }
 
         // 4. Wait for all Threads
+        long midTime = startTime;
         try {
+        	warmupSignal.await();
+            midTime = System.currentTimeMillis();
+            if (parameter.getEnergyStatus()) {
+                cpu_energy_mid = pkg.read_rapl();
+            }
             doneSignal.await();
         } catch (final InterruptedException e) {
             e.printStackTrace(); // NOPMD (Stacktrace)
@@ -136,7 +144,8 @@ public final class BenchmarkMain {
         BenchmarkMain.ps.close();
         if (parameter.getEnergyStatus()) {
             BenchmarkMain.energyStream.println(parameter.getOutputFile().getName() + ";" + cpu_energy_start + ";"
-                    + cpu_energy_end + ";" + totalTime);
+                    + cpu_energy_end + ";" + totalTime + ";" + cpu_energy_mid + ";"
+                    + (startTime + totalTime - midTime));
             BenchmarkMain.energyStream.close();
         }
         System.out.println("done"); // NOPMD (System.out)
@@ -172,8 +181,7 @@ public final class BenchmarkMain {
                                 StandardOpenOption.CREATE, StandardOpenOption.APPEND), 8192 * 8),
                         false, BenchmarkMain.ENCODING);
                 if (newFile) {
-                    BenchmarkMain.energyStream.println("iteration;start_uj;end_uj;total_time");
-                }
+                    BenchmarkMain.energyStream.println("iteration;start_uj;end_uj;total_time;mid_uj;measure_time");                }
             }
             if (null != parameter.getApplicationClassname()) {
                 monitoredClass = (MonitoredClass) Class.forName(parameter.getApplicationClassname()).getDeclaredConstructor().newInstance();
