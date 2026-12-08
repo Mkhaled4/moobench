@@ -23,6 +23,8 @@
 #configs.drop_outliers=FALSE        (optional; set from DROP_OUTLIERS, defaults to FALSE if absent)
 #configs.time_unit=1000            (optional; set from TIME_UNIT, defaults to 1000 if absent)
 #configs.report_method_time=FALSE  (optional; set from REPORT_METHOD_TIME, defaults to FALSE if absent)
+#configs.threads=1                 (optional; set from THREADS, defaults to 1 if absent)
+#configs.mode="DEPTH"              (optional; set from SCALING_MODE, defaults to "NONE" if absent)
 
 #bars.minval=500
 #bars.maxval=600
@@ -71,6 +73,12 @@ numberOfOutliersPerSide <- if (drop_outliers) {
 numberOfValuesPerRun <- numberOfMeasurementValuesPerRun - 2 * numberOfOutliersPerSide
 numberOfValues <- configs.loop * numberOfValuesPerRun
 
+threads <- if (exists("configs.threads")) configs.threads else 1
+mode <- if (exists("configs.mode") && configs.mode != "") configs.mode else "NONE"
+
+# one row per run, written to runs.csv at the end
+runRows <- list()
+
 numbers <- c(1:(numberOfValues))
 resultDimensionNames <- list(configs.labels, numbers)
 
@@ -94,18 +102,67 @@ for (writer_idx in configs.indices) {
    for (loop_counter in (1:configs.loop)) {
       results_fn_filepath <- paste(results_fn, "-", loop_counter, "-", recursion_depth, "-", writer_idx, ".csv", sep="")
       message(results_fn_filepath)
-      results <- read.csv2(
+      # columns: thread; duration (ns); used heap (bytes); GCs during this call
+      full <- read.csv2(
          results_fn_filepath,
-         nrows=numOfRowsToRead,
-         skip=results.skip,
          quote="",
-         colClasses=c("NULL","numeric", "numeric", "numeric"),
+         colClasses=c("numeric", "numeric", "numeric", "numeric"),
          comment.char="",
-         col.names=c("thread_id", "duration_nsec", "gc", "t"),
+         col.names=c("thread_id", "duration_nsec", "heap_bytes", "gc_diff"),
          header=FALSE
       )
 
-      values <- results[["duration_nsec"]]
+      # same values as before: the rows after the warm-up of the file
+      values <- full$duration_nsec[(results.skip + 1):(results.skip + numOfRowsToRead)]
+
+      ##########
+      # per-run metrics for runs.csv (warm-up is skipped per thread)
+      callIndex <- ave(full$thread_id, full$thread_id, FUN=seq_along)
+      warmup <- callIndex <= results.skip
+      meas <- full[!warmup, ]
+      d <- meas$duration_nsec
+      if (drop_outliers && numberOfOutliersPerSide > 0) {
+         d <- sort(d)
+         d <- d[(numberOfOutliersPerSide + 1):(length(d) - numberOfOutliersPerSide)]
+      }
+      q <- quantile(d, probs=c(0.25, 0.5, 0.75, 0.9, 0.95, 0.99), names=FALSE)
+      w <- full$duration_nsec[warmup]
+      warmup_mean <- if (length(w) > 0) mean(w) else NA
+      runRows[[length(runRows) + 1]] <- data.frame(
+         framework = configs.framework_name,
+         mode = mode,
+         depth = recursion_depth,
+         threads = threads,
+         config = writer_idx,
+         label = configs.labels[array_idx],
+         loop = loop_counter,
+         total_calls = results.count,
+         warmup_calls = results.skip,
+         file = basename(results_fn_filepath),
+         count = length(d),
+         mean_ns = mean(d),
+         sd_ns = sd(d),
+         cv = sd(d) / mean(d),
+         min_ns = min(d),
+         max_ns = max(d),
+         median_ns = q[2],
+         p25_ns = q[1],
+         p75_ns = q[3],
+         iqr_ns = q[3] - q[1],
+         p90_ns = q[4],
+         p95_ns = q[5],
+         p99_ns = q[6],
+         ci95_ns = qnorm(0.975) * sd(d) / sqrt(length(d)),
+         sum_ns = sum(d),
+         warmup_mean_ns = warmup_mean,
+         warmup_median_ns = if (length(w) > 0) median(w) else NA,
+         warmup_ratio = warmup_mean / mean(d),
+         heap_min_mb = min(meas$heap_bytes) / 1e6,
+         heap_max_mb = max(meas$heap_bytes) / 1e6,
+         heap_mean_mb = mean(meas$heap_bytes) / 1e6,
+         gc_count = sum(meas$gc_diff),
+         gc_count_total = sum(full$gc_diff)
+      )
 
       # Remove smallest and largest 0.5% independently for each run.
       if (drop_outliers && numberOfOutliersPerSide > 0) {
@@ -328,5 +385,111 @@ for (writer_idx in configs.indices) {
       mktext(printvalues["max",array_idx]), ",",
       mktext(printvalues["min",array_idx]), "]"), file=out_yaml_fn, append=TRUE)
 }
+
+##########
+# Energy results (only if the benchmark ran with ENERGY=true)
+
+energy_fn <- paste(results_fn, "-energy.csv", sep="")
+energy <- NULL
+
+if (file.exists(energy_fn) && file.size(energy_fn) > 0) {
+   # lines: <result file>;<start µJ>;<end µJ>;<time ms>, header repeated per run
+   raw <- read.table(energy_fn, sep=";", fill=TRUE, quote="", comment.char="",
+      colClasses="character", col.names=paste0("V", 1:6))
+   raw <- raw[raw$V1 != "iteration" & raw$V1 != "", ]
+
+   energy <- data.frame(
+      file = basename(raw$V1),
+      config = as.integer(sub("^.*-([0-9]+)\\.csv$", "\\1", raw$V1)),
+      delta_uj = as.numeric(raw$V3) - as.numeric(raw$V2),
+      time_s = as.numeric(raw$V4) / 1000
+   )
+
+   # RAPL counter wraps around to 0 at max_energy_range_uj
+   rapl_max <- tryCatch(
+      as.numeric(readLines("/sys/class/powercap/intel-rapl:0/max_energy_range_uj", warn=FALSE)),
+      error=function(e) 0, warning=function(w) 0)
+   energy$wrapped <- energy$delta_uj < 0
+   if (any(energy$wrapped) && rapl_max > 0) {
+      energy$delta_uj[energy$wrapped] <- energy$delta_uj[energy$wrapped] + rapl_max
+   }
+   energy$energy_j <- energy$delta_uj / 1e6
+   energy$power_w <- energy$energy_j / energy$time_s
+
+   # energy per recursion chain or per method call, matching the time statistics
+   calls <- results.count * threads * (if (report_method_time) recursion_depth else 1)
+
+   baseline <- energy[energy$config == 0, ]
+
+   energyNames <- list(c("mean J","sd J","ci95% J","mean W","nJ/call",
+      "energy +%","power +%","p-value"), configs.labels)
+   energyvalues <- matrix(nrow=8, ncol=numberOfWriters, dimnames=energyNames)
+
+   for (writer_idx in configs.indices) {
+      array_idx <- writer_idx + 1
+      e <- energy[energy$config == writer_idx, ]
+      if (nrow(e) == 0) next
+
+      energyvalues["mean J",array_idx] <- mean(e$energy_j)
+      energyvalues["sd J",array_idx] <- sd(e$energy_j)
+      energyvalues["ci95% J",array_idx] <- qnorm_value*sd(e$energy_j)/sqrt(nrow(e))
+      energyvalues["mean W",array_idx] <- mean(e$power_w)
+      energyvalues["nJ/call",array_idx] <- mean(e$delta_uj) * 1000 / calls
+
+      if (nrow(baseline) > 0 && writer_idx != 0) {
+         energyvalues["energy +%",array_idx] <- 100 * (mean(e$energy_j) / mean(baseline$energy_j) - 1)
+         energyvalues["power +%",array_idx] <- 100 * (mean(e$power_w) / mean(baseline$power_w) - 1)
+         if (nrow(e) > 1 && nrow(baseline) > 1) {
+            energyvalues["p-value",array_idx] <- t.test(e$energy_j, baseline$energy_j)$p.value
+         }
+      }
+   }
+
+   # only show the configurations that were run
+   energyvalues <- energyvalues[, configs.indices + 1, drop=FALSE]
+
+   write("", stdout())
+   write(sprintf("energy per run (CPU package via RAPL, whole system, including warm-up); per call = %s",
+      if (report_method_time) "method call" else "recursion chain"), stdout())
+   print(formatC(energyvalues, format="f", digits=4, width=8), quote=FALSE)
+}
+
+##########
+# Write runs.csv: one row per run with all per-run metrics (input for analysis scripts)
+
+runs <- do.call(rbind, runRows)
+runs$timestamp <- currentTime
+
+if (!is.null(energy)) {
+   e <- energy[, c("file", "delta_uj", "time_s", "power_w", "wrapped")]
+   runs <- merge(runs, e, by="file", all.x=TRUE, sort=FALSE)
+   runs$energy_uj <- runs$delta_uj
+   runs$run_time_ms <- runs$time_s * 1000
+   runs$energy_per_chain_nj <- runs$energy_uj * 1000 / (results.count * threads)
+   runs$energy_per_call_nj <- runs$energy_per_chain_nj / recursion_depth
+   runs$delta_uj <- NULL
+   runs$time_s <- NULL
+} else {
+   runs$energy_uj <- NA
+   runs$run_time_ms <- NA
+   runs$power_w <- NA
+   runs$energy_per_chain_nj <- NA
+   runs$energy_per_call_nj <- NA
+   runs$wrapped <- NA
+}
+
+runs <- runs[order(runs$config, runs$loop), c(
+   "framework", "mode", "depth", "threads", "config", "label", "loop",
+   "total_calls", "warmup_calls", "timestamp",
+   "count", "mean_ns", "sd_ns", "cv", "min_ns", "max_ns",
+   "median_ns", "p25_ns", "p75_ns", "iqr_ns", "p90_ns", "p95_ns", "p99_ns",
+   "ci95_ns", "sum_ns",
+   "warmup_mean_ns", "warmup_median_ns", "warmup_ratio",
+   "heap_min_mb", "heap_max_mb", "heap_mean_mb", "gc_count", "gc_count_total",
+   "energy_uj", "run_time_ms", "power_w", "energy_per_chain_nj", "energy_per_call_nj", "wrapped"
+)]
+
+write.table(runs, file=file.path(dirname(out_yaml_fn), "runs.csv"),
+   sep=";", quote=FALSE, row.names=FALSE)
 
 # end
