@@ -385,7 +385,6 @@ for (writer_idx in configs.indices) {
       mktext(printvalues["max",array_idx]), ",",
       mktext(printvalues["min",array_idx]), "]"), file=out_yaml_fn, append=TRUE)
 }
-
 ##########
 # Energy results (only if the benchmark ran with ENERGY=true)
 
@@ -393,7 +392,8 @@ energy_fn <- paste(results_fn, "-energy.csv", sep="")
 energy <- NULL
 
 if (file.exists(energy_fn) && file.size(energy_fn) > 0) {
-   # lines: <result file>;<start µJ>;<end µJ>;<time ms>, header repeated per run
+   # lines: <result file>;<start µJ>;<end µJ>;<time ms>;<mid µJ>;<measure time ms>
+   # (mid = end of warm-up; the last two columns are missing in older files), header repeated per run
    raw <- read.table(energy_fn, sep=";", fill=TRUE, quote="", comment.char="",
       colClasses="character", col.names=paste0("V", 1:6))
    raw <- raw[raw$V1 != "iteration" & raw$V1 != "", ]
@@ -402,7 +402,9 @@ if (file.exists(energy_fn) && file.size(energy_fn) > 0) {
       file = basename(raw$V1),
       config = as.integer(sub("^.*-([0-9]+)\\.csv$", "\\1", raw$V1)),
       delta_uj = as.numeric(raw$V3) - as.numeric(raw$V2),
-      time_s = as.numeric(raw$V4) / 1000
+      time_s = as.numeric(raw$V4) / 1000,
+      measure_uj = as.numeric(raw$V3) - suppressWarnings(as.numeric(raw$V5)),
+      measure_s = suppressWarnings(as.numeric(raw$V6)) / 1000
    )
 
    # RAPL counter wraps around to 0 at max_energy_range_uj
@@ -413,11 +415,27 @@ if (file.exists(energy_fn) && file.size(energy_fn) > 0) {
    if (any(energy$wrapped) && rapl_max > 0) {
       energy$delta_uj[energy$wrapped] <- energy$delta_uj[energy$wrapped] + rapl_max
    }
-   energy$energy_j <- energy$delta_uj / 1e6
-   energy$power_w <- energy$energy_j / energy$time_s
+   wrappedMeasure <- !is.na(energy$measure_uj) & energy$measure_uj < 0
+   if (any(wrappedMeasure) && rapl_max > 0) {
+      energy$measure_uj[wrappedMeasure] <- energy$measure_uj[wrappedMeasure] + rapl_max
+   }
+   energy$power_w <- energy$delta_uj / 1e6 / energy$time_s
+   energy$power_measure_w <- energy$measure_uj / 1e6 / energy$measure_s
+
+   # the log table uses the measurement phase (after warm-up) if recorded, else the whole run
+   has_measure <- !any(is.na(energy$measure_uj))
+   if (has_measure) {
+      energy$energy_j <- energy$measure_uj / 1e6
+      energy$table_power_w <- energy$power_measure_w
+      tableCalls <- results.count - results.skip
+   } else {
+      energy$energy_j <- energy$delta_uj / 1e6
+      energy$table_power_w <- energy$power_w
+      tableCalls <- results.count
+   }
 
    # energy per recursion chain or per method call, matching the time statistics
-   calls <- results.count * threads * (if (report_method_time) recursion_depth else 1)
+   calls <- tableCalls * threads * (if (report_method_time) recursion_depth else 1)
 
    baseline <- energy[energy$config == 0, ]
 
@@ -433,12 +451,12 @@ if (file.exists(energy_fn) && file.size(energy_fn) > 0) {
       energyvalues["mean J",array_idx] <- mean(e$energy_j)
       energyvalues["sd J",array_idx] <- sd(e$energy_j)
       energyvalues["ci95% J",array_idx] <- qnorm_value*sd(e$energy_j)/sqrt(nrow(e))
-      energyvalues["mean W",array_idx] <- mean(e$power_w)
-      energyvalues["nJ/call",array_idx] <- mean(e$delta_uj) * 1000 / calls
+      energyvalues["mean W",array_idx] <- mean(e$table_power_w)
+      energyvalues["nJ/call",array_idx] <- mean(e$energy_j) * 1e9 / calls
 
       if (nrow(baseline) > 0 && writer_idx != 0) {
          energyvalues["energy +%",array_idx] <- 100 * (mean(e$energy_j) / mean(baseline$energy_j) - 1)
-         energyvalues["power +%",array_idx] <- 100 * (mean(e$power_w) / mean(baseline$power_w) - 1)
+         energyvalues["power +%",array_idx] <- 100 * (mean(e$table_power_w) / mean(baseline$table_power_w) - 1)
          if (nrow(e) > 1 && nrow(baseline) > 1) {
             energyvalues["p-value",array_idx] <- t.test(e$energy_j, baseline$energy_j)$p.value
          }
@@ -449,7 +467,8 @@ if (file.exists(energy_fn) && file.size(energy_fn) > 0) {
    energyvalues <- energyvalues[, configs.indices + 1, drop=FALSE]
 
    write("", stdout())
-   write(sprintf("energy per run (CPU package via RAPL, whole system, including warm-up); per call = %s",
+   write(sprintf("energy per run (CPU package via RAPL, whole system, %s); per call = %s",
+      if (has_measure) "after warm-up" else "including warm-up",
       if (report_method_time) "method call" else "recursion chain"), stdout())
    print(formatC(energyvalues, format="f", digits=4, width=8), quote=FALSE)
 }
@@ -461,14 +480,23 @@ runs <- do.call(rbind, runRows)
 runs$timestamp <- currentTime
 
 if (!is.null(energy)) {
-   e <- energy[, c("file", "delta_uj", "time_s", "power_w", "wrapped")]
+   e <- energy[, c("file", "delta_uj", "time_s", "power_w", "wrapped",
+      "measure_uj", "measure_s", "power_measure_w")]
    runs <- merge(runs, e, by="file", all.x=TRUE, sort=FALSE)
+   # whole run (including warm-up)
    runs$energy_uj <- runs$delta_uj
    runs$run_time_ms <- runs$time_s * 1000
    runs$energy_per_chain_nj <- runs$energy_uj * 1000 / (results.count * threads)
    runs$energy_per_call_nj <- runs$energy_per_chain_nj / recursion_depth
+   # measurement phase only (after warm-up)
+   runs$energy_measure_uj <- runs$measure_uj
+   runs$measure_time_ms <- runs$measure_s * 1000
+   runs$measure_per_chain_nj <- runs$energy_measure_uj * 1000 / ((results.count - results.skip) * threads)
+   runs$measure_per_call_nj <- runs$measure_per_chain_nj / recursion_depth
    runs$delta_uj <- NULL
    runs$time_s <- NULL
+   runs$measure_uj <- NULL
+   runs$measure_s <- NULL
 } else {
    runs$energy_uj <- NA
    runs$run_time_ms <- NA
@@ -476,6 +504,11 @@ if (!is.null(energy)) {
    runs$energy_per_chain_nj <- NA
    runs$energy_per_call_nj <- NA
    runs$wrapped <- NA
+   runs$energy_measure_uj <- NA
+   runs$measure_time_ms <- NA
+   runs$power_measure_w <- NA
+   runs$measure_per_chain_nj <- NA
+   runs$measure_per_call_nj <- NA
 }
 
 runs <- runs[order(runs$config, runs$loop), c(
@@ -486,10 +519,11 @@ runs <- runs[order(runs$config, runs$loop), c(
    "ci95_ns", "sum_ns",
    "warmup_mean_ns", "warmup_median_ns", "warmup_ratio",
    "heap_min_mb", "heap_max_mb", "heap_mean_mb", "gc_count", "gc_count_total",
-   "energy_uj", "run_time_ms", "power_w", "energy_per_chain_nj", "energy_per_call_nj", "wrapped"
+   "energy_uj", "run_time_ms", "power_w", "energy_per_chain_nj", "energy_per_call_nj", "wrapped",
+   "energy_measure_uj", "measure_time_ms", "power_measure_w", "measure_per_chain_nj", "measure_per_call_nj"
 )]
 
 write.table(runs, file=file.path(dirname(out_yaml_fn), "runs.csv"),
    sep=";", quote=FALSE, row.names=FALSE)
 
-# end
+# end# end

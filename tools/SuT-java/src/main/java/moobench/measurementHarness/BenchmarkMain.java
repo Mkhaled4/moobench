@@ -126,9 +126,13 @@ public final class BenchmarkMain {
         System.out.println(" #    done (" + TimeUnit.MILLISECONDS.toSeconds(totalTime) + " s)"); // NOPMD
         // (System.out)
         if (parameter.getEnergyStatus()) {
-        	final long energyUj = pkg.delta(cpu_energy_start, cpu_energy_end);
-            System.out.println(" #    energy: " + energyUj + " uJ (" + String.format("%.3f", energyUj / 1e6) // NOPMD
-                    + " J) in " + totalTime + " ms"); // NOPMD (System.out)
+            final long energyUj = pkg.delta(cpu_energy_start, cpu_energy_end);
+            final long measureUj = pkg.delta(cpu_energy_mid, cpu_energy_end);
+            final long measureTime = startTime + totalTime - midTime;
+            System.out.println(" #    energy (total): " + energyUj + " uJ (" // NOPMD (System.out)
+                    + String.format("%.3f", energyUj / 1e6) + " J) in " + totalTime + " ms");
+            System.out.println(" #    energy (after warm-up): " + measureUj + " uJ (" // NOPMD (System.out)
+                    + String.format("%.3f", measureUj / 1e6) + " J) in " + measureTime + " ms");
         }
 
         // 5. Print experiment statistics
