@@ -12,7 +12,7 @@ gcc benchmark.o monitored_application.o -o benchmark -l glib-2.0 -g
 # instrumentation
 
 # get kieker for C
-BASE=`pwd`
+BASE=$(pwd)
 MONITORING_LIB_DIR="${BASE}/monitoring"
 mkdir "${MONITORING_LIB_DIR}"
 cd "${MONITORING_LIB_DIR}"
@@ -36,4 +36,3 @@ gcc monitored_application.c -c -finstrument-functions
 gcc benchmark.o monitored_application.o -o benchmark -l glib-2.0 -g -l kieker -L "${MONITORING_LIB_DIR}/lib/" -o benchmark-instr -finstrument-functions -finstrument-functions-exclude-file-list=benchmark.c
 
 # end
-

@@ -94,7 +94,6 @@ source("${RSCRIPT_PATH}")
 EOF
 }
 
-
 ## Energy parameters for the benchmark call
 function energyParams() {
   if [ "${ENERGY,,}" == "true" ]; then

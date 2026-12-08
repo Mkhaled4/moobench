@@ -18,7 +18,7 @@ function getAgent() {
     echo "Kieker4c already exists, skipping download; delete if you want to update."
     return
   fi
-  
+
   "${GIT}" clone "${KIEKER_4_C_REPO_URL}"
   checkDirectory kieker-c "${KIEKER_4_C_DIR}"
   cd "${KIEKER_4_C_DIR}"/source
@@ -38,7 +38,7 @@ function getAgent() {
 function instrumentBenchmark() {
   info "Building benchmark"
 
-  dir=`pwd`
+  dir=$(pwd)
   cd "${SUT_C_DIR}"
 
   gcc benchmark.c -c -I /usr/include/glib-2.0/ -I /usr/lib/x86_64-linux-gnu/glib-2.0/include/
@@ -89,7 +89,7 @@ function createMonitoring() {
 host = 127.0.0.1
 port = ${port}
 connection_timeout = 10"
-    fi
+  fi
 
     cat > "${BASE_DIR}/monitoring.ini" << EOF
 [General]
@@ -124,16 +124,16 @@ function executeExperiment() {
     createConfig ${instrument} ${selector} ${loop}
 
     pushd "${SUT_C_DIR}"
-    if [ "${selector}" == "plain" ] ; then
+    if [ "${selector}" == "plain" ]; then
       MOOBENCH_BIN_C="${MOOBENCH_BIN_C_NOINSTR}"
-    elif [ "${selector}" == "instr" ] ; then
+  elif   [ "${selector}" == "instr" ]; then
       MOOBENCH_BIN_C="${MOOBENCH_BIN_C_INSTR}"
-    elif [ "${selector}" == "instr-o3" ] ; then
+  elif   [ "${selector}" == "instr-o3" ]; then
       MOOBENCH_BIN_C="${MOOBENCH_BIN_C_INSTR_OP}"
-    else
+  else
       error "Selector ${selector} not supported."
       exit 1
-    fi
+  fi
 
     "${MOOBENCH_BIN_C}" "${CONFIG_INI_DIR}" &> ${LOG_FILE}
     popd
@@ -142,14 +142,14 @@ function executeExperiment() {
         info "---------------------------------------------------"
         cat "${LOG_FILE}"
         error "Result file '${RESULT_FILE}' is empty."
-    else
+  else
        size=$(wc -c "${RESULT_FILE}" | awk '{ print $1 }')
        if [ "${size}" == "0" ]; then
            info "---------------------------------------------------"
            cat "${LOG_FILE}"
            error "Result file '${RESULT_FILE}' is empty."
-       fi
     fi
+  fi
     rm -rf "${DATA_DIR}"/kieker-*
 
     sync
@@ -163,27 +163,27 @@ function executeBenchmarkBody() {
      debug "receiver ${RECEIVER[$config]}"
      started="false"
      count=0
-     OLD_PID=`ps auxw | grep receiver | grep java | cut -d' ' -f2`
-     if [ "${OLD_PID}" != "" ] ; then
+     OLD_PID=$(ps auxw | grep receiver | grep java | cut -d' ' -f2)
+     if [ "${OLD_PID}" != "" ]; then
        kill -term "${OLD_PID}"
-     fi
-     while [ "$started" == "false" ] ; do
+    fi
+     while [ "$started" == "false" ]; do
        ${RECEIVER[$config]} 2>&1 >> "${DATA_DIR}/kieker.receiver-${loop}-${config}.log" &
        RECEIVER_PID=$!
        # sleep is relevant to allow the receiver to come up before the C program is started
        sleep 10
-       if ps -p "${RECEIVER_PID}" > /dev/null ; then
+       if ps -p "${RECEIVER_PID}" > /dev/null; then
          info "receiver running"
          started="true"
-       else
+      else
          error "receiver could not start"
-         count=`expr $count + 1`
-         if [ "$count" == "5" ] ; then
+         count=$(expr $count + 1)
+         if [ "$count" == "5" ]; then
            error "fatal cannot start receiver"
-         fi
-       fi
+        fi
+      fi
        debug "PID ${RECEIVER_PID}"
-     done
+    done
   fi
 
   executeExperiment "$loop" "$config"
