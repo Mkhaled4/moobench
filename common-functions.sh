@@ -68,7 +68,7 @@ function runStatistics() {
   if [ "${TOTAL_NUM_OF_CALLS}" == 1 ]; then
     export SKIP=0
   else
-    export SKIP=${TOTAL_NUM_OF_CALLS}/2
+    export SKIP=$((TOTAL_NUM_OF_CALLS / 2))
   fi
   INDICES=$(echo $MOOBENCH_CONFIGURATIONS | tr " " ",")
   echo "Indices: $INDICES"
