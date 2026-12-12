@@ -22,7 +22,7 @@ function runThreadScaling {
   RESULTS_DIR="parallel-results-${framework}"
   checkDirectory RESULTS_DIR "${RESULTS_DIR}" create
 
-  for threads in ${THREADS:-1 2 3 4}; do
+  for threads in ${SCALING_THREADS:-1 2 3 4}; do
     export THREADS=$threads
     echo "Running $threads"
     ./measure.sh &> ${RESULTS_DIR}/parallel_$threads.txt
@@ -30,6 +30,9 @@ function runThreadScaling {
       echo "File results-$framework/results.zip missing; aborting"
       exit 1
     fi
+    zip -jqr ${RESULTS_DIR}/output-$threads.zip results-$framework/output_*
+    rm results-$framework/output_*
+
     mv results-$framework/results.zip ${RESULTS_DIR}/results-$threads.zip
     [ -f results-$framework/runs.csv ] && mv results-$framework/runs.csv ${RESULTS_DIR}/runs-$threads.csv
   done
@@ -44,7 +47,7 @@ function runDepthScaling {
   RESULTS_DIR="exp-results-${framework}"
   checkDirectory RESULTS_DIR "${RESULTS_DIR}" create
 
-  for depth in ${DEPTHS:-2 4 8 16 32 64 128}; do
+  for depth in ${SCALING_DEPTHS:-2 4 8 16 32 64 128}; do
     export RECURSION_DEPTH=$depth
     echo "Running $depth"
     ./measure.sh &> ${RESULTS_DIR}/depth_$depth.txt
