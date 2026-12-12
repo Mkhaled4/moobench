@@ -24,6 +24,7 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.TimeUnit;
 import moobench.application.MonitoredClass;
 import moobench.application.MonitoredClassThreaded;
@@ -67,14 +68,24 @@ public final class BenchmarkMain {
         EnergyReader pkg = null;
         long cpu_energy_start = 0L;
         long cpu_energy_end = 0L;
-        long cpu_energy_mid = 0L;
-        final CountDownLatch warmupSignal = new CountDownLatch(parameter.getTotalThreads());
+        final EnergyReader[] reader = new EnergyReader[1];
+        final long[] mid = new long[2];
+        final CyclicBarrier warmupBarrier = !parameter.getEnergyStatus() ? null
+                : new CyclicBarrier(parameter.getTotalThreads(), () -> {
+                	 mid[0] = System.currentTimeMillis();
+                    try {
+                        mid[1] = reader[0].read_rapl();
+                    } catch (final IOException e) {
+                        e.printStackTrace();
+                        System.exit(-1);
+                    }
+                });
         final CountDownLatch doneSignal = new CountDownLatch(parameter.getTotalThreads());
         final BenchmarkingThread[] benchmarkingThreads = new BenchmarkingThread[parameter.getTotalThreads()];
         final Thread[] threads = new Thread[parameter.getTotalThreads()];
         for (int i = 0; i < parameter.getTotalThreads(); i++) {
             benchmarkingThreads[i] = new BenchmarkingThreadNano(BenchmarkMain.monitoredClass, parameter.getTotalCalls(),
-                    parameter.getMethodTime(), parameter.getRecursionDepth(), doneSignal, warmupSignal);
+                    parameter.getMethodTime(), parameter.getRecursionDepth(), doneSignal, warmupBarrier);
             threads[i] = new Thread(benchmarkingThreads[i], String.valueOf(i + 1));
         }
         if (!parameter.isQuickstart()) {
@@ -97,23 +108,20 @@ public final class BenchmarkMain {
         }
         if (parameter.getEnergyStatus()) {
             pkg = new EnergyReader(rapl_path);
+            reader[0] = pkg;
             cpu_energy_start = pkg.read_rapl();
         }
         final long startTime = System.currentTimeMillis();
+        // defaults if the boundary is never reached (totalCalls == 0): measurement = whole run
+        mid[0] = startTime;
+        mid[1] = cpu_energy_start;
         System.out.println(" # 6. Starting benchmark ..."); // NOPMD (System.out)
         // 3. Starting Threads
         for (int i = 0; i < parameter.getTotalThreads(); i++) {
             threads[i].start();
         }
-
         // 4. Wait for all Threads
-        long midTime = startTime;
         try {
-        	warmupSignal.await();
-            midTime = System.currentTimeMillis();
-            if (parameter.getEnergyStatus()) {
-                cpu_energy_mid = pkg.read_rapl();
-            }
             doneSignal.await();
         } catch (final InterruptedException e) {
             e.printStackTrace(); // NOPMD (Stacktrace)
@@ -123,18 +131,17 @@ public final class BenchmarkMain {
         if (parameter.getEnergyStatus()) {
             cpu_energy_end = pkg.read_rapl();
         }
-        System.out.println(" #    done (" + TimeUnit.MILLISECONDS.toSeconds(totalTime) + " s)"); // NOPMD
-        // (System.out)
+        final long measureTime = startTime + totalTime - mid[0];
+        final long cpu_energy_mid = mid[1];
+        System.out.println(" #    done (" + TimeUnit.MILLISECONDS.toSeconds(totalTime) + " s)"); // NOPMD (System.out)
         if (parameter.getEnergyStatus()) {
             final long energyUj = pkg.delta(cpu_energy_start, cpu_energy_end);
             final long measureUj = pkg.delta(cpu_energy_mid, cpu_energy_end);
-            final long measureTime = startTime + totalTime - midTime;
             System.out.println(" #    energy (total): " + energyUj + " uJ (" // NOPMD (System.out)
                     + String.format("%.3f", energyUj / 1e6) + " J) in " + totalTime + " ms");
             System.out.println(" #    energy (after warm-up): " + measureUj + " uJ (" // NOPMD (System.out)
                     + String.format("%.3f", measureUj / 1e6) + " J) in " + measureTime + " ms");
         }
-
         // 5. Print experiment statistics
         System.out.print(" # 7. Writing results ... "); // NOPMD (System.out)
         // CSV Format: configuration;order_index;Thread-ID;duration_nsec
@@ -148,8 +155,7 @@ public final class BenchmarkMain {
         BenchmarkMain.ps.close();
         if (parameter.getEnergyStatus()) {
             BenchmarkMain.energyStream.println(parameter.getOutputFile().getName() + ";" + cpu_energy_start + ";"
-                    + cpu_energy_end + ";" + totalTime + ";" + cpu_energy_mid + ";"
-                    + (startTime + totalTime - midTime));
+                    + cpu_energy_end + ";" + totalTime + ";" + cpu_energy_mid + ";" + measureTime);
             BenchmarkMain.energyStream.close();
         }
         System.out.println("done"); // NOPMD (System.out)
@@ -185,7 +191,8 @@ public final class BenchmarkMain {
                                 StandardOpenOption.CREATE, StandardOpenOption.APPEND), 8192 * 8),
                         false, BenchmarkMain.ENCODING);
                 if (newFile) {
-                    BenchmarkMain.energyStream.println("iteration;start_uj;end_uj;total_time;mid_uj;measure_time");                }
+                    BenchmarkMain.energyStream.println("iteration;start_uj;end_uj;total_time;mid_uj;measure_time");
+                }
             }
             if (null != parameter.getApplicationClassname()) {
                 monitoredClass = (MonitoredClass) Class.forName(parameter.getApplicationClassname()).getDeclaredConstructor().newInstance();

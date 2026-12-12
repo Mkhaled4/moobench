@@ -19,6 +19,8 @@ package moobench.measurementHarness;
 import java.lang.management.GarbageCollectorMXBean;
 import java.lang.management.ManagementFactory;
 import java.lang.management.MemoryMXBean;
+import java.util.concurrent.BrokenBarrierException;
+import java.util.concurrent.CyclicBarrier;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import moobench.application.MonitoredClass;
@@ -32,7 +34,7 @@ public final class BenchmarkingThreadNano implements BenchmarkingThread {
 
   private final MonitoredClass mc;
   private final CountDownLatch doneSignal;
-  private final CountDownLatch warmupSignal;
+  private final CyclicBarrier warmupBarrier;
   private final int totalCalls;
   private final long methodTime;
   private final int recursionDepth;
@@ -46,10 +48,10 @@ public final class BenchmarkingThreadNano implements BenchmarkingThread {
   private final List<GarbageCollectorMXBean> collector;
 
   public BenchmarkingThreadNano(final MonitoredClass mc, final int totalCalls,
-      final long methodTime, final int recursionDepth, final CountDownLatch doneSignal, final CountDownLatch warmupSignal) {
+      final long methodTime, final int recursionDepth, final CountDownLatch doneSignal, final CyclicBarrier warmupBarrier) {
     this.mc = mc;
     this.doneSignal = doneSignal;
-    this.warmupSignal = warmupSignal;
+    this.warmupBarrier = warmupBarrier;
     this.totalCalls = totalCalls;
     this.methodTime = methodTime;
     this.recursionDepth = recursionDepth;
@@ -78,9 +80,16 @@ public final class BenchmarkingThreadNano implements BenchmarkingThread {
     long currentGcCount;
 
     for (int i = 0; i < this.totalCalls; i++) {
-      if (i == this.totalCalls / 2) {
-          this.warmupSignal.countDown();
+        // warm-up ends at totalCalls / 2 (must match SKIP in common-functions.sh);
+        // all threads meet here so the mid energy reading separates warm-up and measurement exactly
+        if (this.warmupBarrier != null && i == this.totalCalls / 2) {
+          try {
+            this.warmupBarrier.await();
+          } catch (final InterruptedException | BrokenBarrierException e) {
+            e.printStackTrace(); // NOPMD (Stacktrace)
+            System.exit(-1);
           }
+        }
       start_ns = this.getCurrentTimestamp();
 
       this.mc.monitoredMethod(this.methodTime, this.recursionDepth);
